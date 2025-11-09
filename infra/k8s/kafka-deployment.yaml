@@ -18,7 +18,7 @@ spec:
     spec:
       containers:
       - name: kafka
-        image: bitnami/kafka:4.0.0-debian-12-r10   # <-- local image
+        image: bitnami/kafka:4.0.0-debian-12-r10
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 9092
@@ -31,6 +31,8 @@ spec:
           value: PLAINTEXT://kafka:9092
         - name: ALLOW_PLAINTEXT_LISTENER
           value: "yes"
+        - name: KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE
+          value: "true"
         volumeMounts:
         - name: kafka-data
           mountPath: /bitnami/kafka
@@ -42,3 +44,18 @@ spec:
       resources:
         requests:
           storage: 2Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: iot-platform
+spec:
+  clusterIP: None  # Headless service for StatefulSet
+  selector:
+    app: kafka
+  ports:
+  - name: kafka
+    port: 9092
+    targetPort: 9092

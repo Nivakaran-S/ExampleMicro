@@ -41,6 +41,20 @@ app.UseRouting();
 app.UseAuthentication();
 app.UseAuthorization();
 
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins("http://localhost:3000")
+              .AllowAnyHeader()
+              .AllowAnyMethod()
+              .AllowCredentials();
+    });
+});
+
+
+app.UseCors();
+
 // 4. Use Ocelot Middleware
 await app.UseOcelot();
 

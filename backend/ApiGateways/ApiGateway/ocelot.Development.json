@@ -8,8 +8,8 @@
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
-          "Host": "identityservice-service", 
-          "Port": 80
+            "Host": "localhost",
+            "Port": 5220
         }
       ],
       "UpstreamPathTemplate": "/api/v1/identity/{everything}",

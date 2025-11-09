@@ -1,99 +1,76 @@
 #!/bin/bash
+set -e 
 
-# ============================================================================== 
-# Build and Deployment Automation Script for IoT E‑Commerce Platform
-# NOTE: Execute this from the project root directory
-# ==============================================================================
+PROJECT_DIR=$(pwd)
+KIND_CLUSTER_NAME="iot-microservices"
+# Variables for AppointmentService are removed, keeping others for context/future use
+APIGATEWAY_IMAGE_NAME="iot/apigateway-service:latest"
+IDENTITYSERVICE_IMAGE_NAME="iot/identityservice:latest" 
+NOTIFICATION_IMAGE_NAME="iot/notificationservice:latest" 
 
-set -e  # Exit immediately if any command fails
 
-# -------------------------- Constants -----------------------------------------
-REGISTRY_NAME="kind-registry"
-REGISTRY_PORT="5000"
-K8S_NAMESPACE="iot-platform"
-KIND_CLUSTER_NAME="iot-ecommerce"
+echo "--- 1. Base Image Check (Internet Dependency Guard) ---"
+# ... (Base image check logic remains the same) ...
+BASE_IMAGES=(
+    "mcr.microsoft.com/dotnet/sdk:9.0"
+    "mcr.microsoft.com/dotnet/aspnet:9.0"
+    "quay.io/keycloak/keycloak:latest"
+    "confluentinc/cp-zookeeper:latest"
+    "confluentinc/cp-kafka:latest"
+)
+for img in "${BASE_IMAGES[@]}"; do
+    if ! docker image inspect "$img" &> /dev/null; then
+        echo "--> Missing base image: $img. Pulling now..."
+        docker pull "$img"
+    else
+        echo "--> Base image $img is present locally."
+    fi
+done
 
-# Local images for Kafka and Keycloak
-LOCAL_KAFKA_IMAGE="bitnami/kafka:4.0.0-debian-12-r10"
-LOCAL_KEYCLOAK_IMAGE="bitnami/keycloak:21.1.1"
+echo "--- 2. Creating Kind Cluster with Port Mappings ---"
+kind delete cluster --name $KIND_CLUSTER_NAME || true 
+echo "--> Creating Kind Cluster..."
+kind create cluster --name "$KIND_CLUSTER_NAME" --config "./kind-cluster.yaml"
 
-# -------------------------- 1. Setup Kind Cluster -----------------------------
-echo "1. Creating Kind cluster..."
-kind create cluster --name $KIND_CLUSTER_NAME --config ./kind-cluster.yaml || {
-  echo "Kind cluster creation failed."
-  exit 1
-}
+echo "--- 2.5. Loading Infrastructure Images into Kind Cluster ---"
+# Load Keycloak and Kafka images from local cache into the Kind node
+kind load docker-image quay.io/keycloak/keycloak:latest --name "$KIND_CLUSTER_NAME"
+kind load docker-image confluentinc/cp-zookeeper:latest --name "$KIND_CLUSTER_NAME"
+kind load docker-image confluentinc/cp-kafka:latest --name "$KIND_CLUSTER_NAME"
 
-kubectl create namespace $K8S_NAMESPACE 2>/dev/null || echo "Namespace $K8S_NAMESPACE already exists."
+echo "--- 3. Configuring and Deploying Keycloak and Kafka ---"
 
-# -------------------------- 2. Load Local Images ------------------------------
-echo "2. Loading local Docker images into Kind cluster..."
+# --- Keycloak Realm Automation ---
+echo "--> 3a. Creating Keycloak Realm ConfigMap from hospital-realm.json"
+# Create ConfigMap with the key named 'hospital-realm.json'
+kubectl create configmap hospital-realm-config \
+    --from-file=hospital-realm.json="$PROJECT_DIR/infra/keycloak/hospital-realm.json" \
+    --dry-run=client -o yaml | kubectl apply -f -
+    
+# --- Deploy Keycloak and Kafka ---
+echo "--> 3b. Deploying Keycloak (with automated realm import) and Kafka"
+kubectl apply -f "$PROJECT_DIR/infra/keycloak/keycloak-deployment.yaml"
 
-# Kafka
-if docker image inspect $LOCAL_KAFKA_IMAGE >/dev/null 2>&1; then
-  kind load docker-image $LOCAL_KAFKA_IMAGE --name $KIND_CLUSTER_NAME
-else
-  echo "Error: Local Kafka image $LOCAL_KAFKA_IMAGE not found."
-  exit 1
-fi
+kubectl apply -f "$PROJECT_DIR/infra/kafka/kafka-deployment.yaml"
 
-# Keycloak
-if docker image inspect $LOCAL_KEYCLOAK_IMAGE >/dev/null 2>&1; then
-  kind load docker-image $LOCAL_KEYCLOAK_IMAGE --name $KIND_CLUSTER_NAME
-else
-  echo "Error: Local Keycloak image $LOCAL_KEYCLOAK_IMAGE not found."
-  exit 1
-fi
+echo "--- Waiting for Keycloak and Kafka to be ready (Timeout 300s) ---"
+echo "--> Waiting for Keycloak Deployment rollout..."
+kubectl rollout status deployment/keycloak --timeout=300s
 
-# -------------------------- 3. Build .NET Microservice Images -----------------
-echo "3. Building and loading .NET microservice images..."
+echo "--> Waiting for Kafka Deployment rollout..."
+kubectl rollout status deployment/kafka --timeout=300s
 
-# Identity Service
-IDENTITY_IMAGE_TAG="${REGISTRY_NAME}:${REGISTRY_PORT}/iotecommerce/identityservice:latest"
-docker build -f ./Backend/Services/IdentityService/Dockerfile . -t $IDENTITY_IMAGE_TAG
-kind load docker-image $IDENTITY_IMAGE_TAG --name $KIND_CLUSTER_NAME
+# --- Steps 4, 5, and 6 (AppointmentService) have been completely removed. ---
 
-# API Gateway
-GATEWAY_IMAGE_TAG="${REGISTRY_NAME}:${REGISTRY_PORT}/iotecommerce/apigateway:latest"
-docker build -f ./Backend/ApiGateways/ApiGateway/Dockerfile . -t $GATEWAY_IMAGE_TAG
-kind load docker-image $GATEWAY_IMAGE_TAG --name $KIND_CLUSTER_NAME
-
-# Notification Service
-NOTIFICATION_IMAGE_TAG="${REGISTRY_NAME}:${REGISTRY_PORT}/iotecommerce/notificationservice:latest"
-docker build -f ./Backend/Services/NotificationService/Dockerfile . -t $NOTIFICATION_IMAGE_TAG
-kind load docker-image $NOTIFICATION_IMAGE_TAG --name $KIND_CLUSTER_NAME
-
-echo "All .NET images built and loaded into Kind cluster."
-
-# -------------------------- 4. Deploy Local Images via Kubernetes --------------------------
-echo "4. Deploying Kafka, Keycloak, and microservices..."
-
-# Apply manifests that reference the local images
-# These manifests must have image: LOCAL_KAFKA_IMAGE / LOCAL_KEYCLOAK_IMAGE / .NET images
-kubectl apply -f infra/k8s/kafka-deployment.yaml --namespace $K8S_NAMESPACE
-kubectl apply -f infra/k8s/keycloak-deployment.yaml --namespace $K8S_NAMESPACE
-kubectl apply -f infra/k8s/01-api-gateway.yaml --namespace $K8S_NAMESPACE
-kubectl apply -f infra/k8s/02-identity-service.yaml --namespace $K8S_NAMESPACE
-kubectl apply -f infra/k8s/03-notification-service.yaml --namespace $K8S_NAMESPACE
-
-echo "Waiting for deployments to be ready..."
-kubectl wait --for=condition=ready pod -l app=kafka -n $K8S_NAMESPACE --timeout=180s
-kubectl wait --for=condition=ready pod -l app=keycloak -n $K8S_NAMESPACE --timeout=180s
-kubectl wait --for=condition=ready pod -l app=api-gateway -n $K8S_NAMESPACE --timeout=180s
-kubectl wait --for=condition=ready pod -l app=identity-service -n $K8S_NAMESPACE --timeout=180s
-kubectl wait --for=condition=ready pod -l app=notification-service -n $K8S_NAMESPACE --timeout=180s
-
-# -------------------------- 5. Final Status Check ----------------------------
-echo "5. Deployment Complete! 🚀"
-echo "--- Application Endpoints ---"
-
-GATEWAY_PORT=$(kubectl get service api-gateway-service -n $K8S_NAMESPACE -o jsonpath='{.spec.ports[0].nodePort}')
-NODE_IP=$(docker inspect --format='{{ .NetworkSettings.Networks.kind.IPAddress }}' ${KIND_CLUSTER_NAME}-control-plane)
-
-echo "Frontend (Next.js) URL: http://localhost:3000"
-echo "API Gateway URL: http://127.0.0.1:$GATEWAY_PORT"
-echo "Keycloak Admin URL: http://localhost:8080 (use port-forward if needed)"
-echo ""
-echo "--- To verify Kafka consumers, check Notification Service logs ---"
-echo "kubectl logs -f deployment/notification-service-deployment -n $K8S_NAMESPACE"
-echo "---"
+echo "--- Deployment Complete! Infrastructure Ready. ---"
+echo " "
+echo "--- Service Endpoints: ---"
+echo "Keycloak Admin Console:      http://localhost:8080 (Login to Master realm, then switch to 'hospital' realm)"
+echo "Keycloak Hospital Realm URL: http://localhost:8080/realms/hospital"
+echo " "
+echo "--- Next Steps: ---"
+echo "1. Verify Keycloak realm: Login with user 'admin', password 'admin' into the 'master' realm, then select the new 'hospital' realm."
+echo "2. Deploy the next microservice (e.g., API Gateway or Identity Service)."
+echo "3. Run Next.js Frontend: cd src/Frontend/nextjs-hospital-ui && npm install && npm run dev (access on port 3000)"
+echo " "
+echo "To clean up: kind delete cluster --name $KIND_CLUSTER_NAME"
