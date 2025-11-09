@@ -1,0 +1,114 @@
+version: '3.8'
+
+services:
+  # --- Identity and Authentication ---
+  keycloak:
+    image: quay.io/keycloak/keycloak:latest
+    container_name: keycloak
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin123
+      KC_DB: postgres
+      KC_DB_URL: keycloak-db
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: password
+      KC_HEALTH_ENABLED: true
+      KC_METRICS_ENABLED: true
+      KC_FEATURES: token-exchange # Enable advanced features
+    ports:
+      - "8080:8080"
+    command: start-dev
+    depends_on:
+      - keycloak-db
+    volumes:
+      # Optional: Persist Keycloak configuration/realm data locally
+      - keycloak_data:/opt/keycloak/data
+
+  keycloak-db:
+    image: postgres:16
+    container_name: keycloak-db
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: password
+    volumes:
+      - keycloak_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U keycloak -d keycloak" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # --- Messaging Infrastructure (Kafka) ---
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: kafka
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    ports:
+      - "29092:29092" # External access for tools
+    depends_on:
+      - zookeeper
+
+  # --- .NET Microservices (Development) ---
+
+  identityservice:
+    build:
+      context: .
+      dockerfile: Backend/Services/IdentityService/Dockerfile
+    container_name: identityservice
+    environment:
+      ASPNETCORE_URLS: http://+:80
+      # Internal Kafka endpoint used by the service
+      Kafka:BootstrapServers: kafka:9092 
+    ports:
+      - "5001:80"
+    depends_on:
+      - kafka
+
+  notificationservice:
+    build:
+      context: .
+      dockerfile: Backend/Services/NotificationService/Dockerfile
+    container_name: notificationservice
+    environment:
+      ASPNETCORE_URLS: http://+:80
+      # Internal Kafka endpoint used by the consumer service
+      Kafka:BootstrapServers: kafka:9092
+    depends_on:
+      - kafka
+
+  apigateway:
+    build:
+      context: .
+      dockerfile: Backend/ApiGateways/ApiGateway/Dockerfile
+    container_name: apigateway
+    environment:
+      ASPNETCORE_URLS: http://+:80
+      # Keycloak settings for JWT validation in Ocelot
+      Keycloak:Authority: http://keycloak:8080
+      Keycloak:Realm: iot-realm
+    ports:
+      - "5000:80" # Exposed port for Next.js frontend to access
+    depends_on:
+      - identityservice
+      - keycloak
+
+volumes:
+  keycloak_data:
+  keycloak_db_data:

@@ -1,0 +1,56 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notification-service-config
+  namespace: iot-platform
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "kafka:9092"
+
+---
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notification-service-deployment
+  namespace: iot-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: notification-service
+  template:
+    metadata:
+      labels:
+        app: notification-service
+    spec:
+      containers:
+      - name: notification-service
+        # Image must match what is built/pushed by build_deploy.sh
+        image: kind-registry:5000/iotecommerce/notificationservice:latest
+        env:
+        - name: Kafka__BootstrapServers
+          valueFrom:
+            configMapKeyRef:
+              name: notification-service-config
+              key: KAFKA_BOOTSTRAP_SERVERS
+        resources:
+          limits:
+            memory: "128Mi"
+            cpu: "500m"
+
+---
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: notificationservice-service
+  namespace: iot-platform
+spec:
+  type: ClusterIP # Internal worker service, no external access needed
+  selector:
+    app: notification-service
+  ports:
+  - protocol: TCP
+    port: 80
+    targetPort: 80
+    name: http # Worker host may not need exposed ports, but leaving for consistency

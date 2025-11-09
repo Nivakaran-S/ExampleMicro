@@ -1,0 +1,67 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-gateway-config
+  namespace: iot-platform
+data:
+  # Configuration for JWT validation against Keycloak
+  KEYCLOAK_AUTHORITY: "http://keycloak:8080"
+  KEYCLOAK_REALM: "iot-realm" # Ensure this matches the realm you create in Keycloak
+
+---
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway-deployment
+  namespace: iot-platform
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      labels:
+        app: api-gateway
+    spec:
+      containers:
+      - name: api-gateway
+        # Image must match what is built/pushed by build_deploy.sh
+        image: kind-registry:5000/iotecommerce/apigateway:latest
+        ports:
+        - containerPort: 80
+        env:
+        - name: Keycloak__Authority
+          valueFrom:
+            configMapKeyRef:
+              name: api-gateway-config
+              key: KEYCLOAK_AUTHORITY
+        - name: Keycloak__Realm
+          valueFrom:
+            configMapKeyRef:
+              name: api-gateway-config
+              key: KEYCLOAK_REALM
+        # Load Ocelot config from the volume mount in production, or rely on internal files.
+        # For simplicity, we rely on the packaged ocelot.Development.json here.
+        resources:
+          limits:
+            memory: "128Mi"
+            cpu: "500m"
+
+---
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-gateway-service
+  namespace: iot-platform
+spec:
+  type: LoadBalancer # Used by kind to expose service via NodePort
+  selector:
+    app: api-gateway
+  ports:
+  - protocol: TCP
+    port: 5000
+    targetPort: 80
+    name: http

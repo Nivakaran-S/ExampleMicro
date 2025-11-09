@@ -1,0 +1,8 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom fonts imported in layout.tsx */
+body {
+  font-family: 'Inter', sans-serif;
+}
